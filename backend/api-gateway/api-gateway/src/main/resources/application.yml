@@ -1,0 +1,57 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: api-gateway
+  mvc:
+    dispatch-options-request: true
+  cloud:
+    gateway:
+      mvc:
+        routes:
+          - id: user-service
+            uri: lb://user-service
+            predicates:
+              - Path=/auth/**
+
+          - id: room-service
+            uri: lb://room-service
+            predicates:
+              - Path=/rooms/**
+
+          - id: guest-service
+            uri: lb://guest-service
+            predicates:
+              - Path=/guests/**
+
+          - id: reservation-service
+            uri: lb://reservation-service
+            predicates:
+              - Path=/reservations/**
+
+          - id: payment-service
+            uri: lb://payment-service
+            predicates:
+              - Path=/payments/**
+
+          - id: notification-service
+            uri: lb://notification-service
+            predicates:
+              - Path=/notifications/**
+
+eureka:
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka/
+
+logging:
+  level:
+    org.springframework.cloud.gateway: DEBUG
+    org.springframework.web.cors: DEBUG
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: "*"
