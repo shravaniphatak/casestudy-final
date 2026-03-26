@@ -19,6 +19,8 @@ import GuestsPage from './pages/receptionist/GuestsPage';
 import ReservationsPage from './pages/receptionist/ReservationsPage';
 import PaymentsPage from './pages/receptionist/PaymentsPage';
 
+import InventoryPage from './pages/shared/InventoryPage';
+
 export default function App() {
   return (
     <AuthProvider>
@@ -34,11 +36,13 @@ export default function App() {
           <Route path="/admin/guests"       element={<ProtectedRoute roles={['ADMIN']}><AdminGuests /></ProtectedRoute>} />
           <Route path="/admin/reservations" element={<ProtectedRoute roles={['ADMIN']}><AdminReservations /></ProtectedRoute>} />
           <Route path="/admin/payments"     element={<ProtectedRoute roles={['ADMIN']}><AdminPayments /></ProtectedRoute>} />
+          <Route path="/admin/inventory"    element={<ProtectedRoute roles={['ADMIN']}><InventoryPage /></ProtectedRoute>} />
 
           {/* Manager Routes */}
           <Route path="/manager/dashboard"    element={<ProtectedRoute roles={['MANAGER']}><ManagerDashboard /></ProtectedRoute>} />
           <Route path="/manager/rooms"        element={<ProtectedRoute roles={['MANAGER']}><RoomsPage /></ProtectedRoute>} />
           <Route path="/manager/reservations" element={<ProtectedRoute roles={['MANAGER']}><ManagerReservations /></ProtectedRoute>} />
+          <Route path="/manager/inventory"    element={<ProtectedRoute roles={['MANAGER']}><InventoryPage /></ProtectedRoute>} />
 
           {/* Receptionist Routes */}
           <Route path="/receptionist/dashboard"    element={<ProtectedRoute roles={['RECEPTIONIST']}><ReceptionistDashboard /></ProtectedRoute>} />

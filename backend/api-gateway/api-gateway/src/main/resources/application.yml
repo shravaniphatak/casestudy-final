@@ -20,6 +20,11 @@ spring:
             predicates:
               - Path=/rooms/**
 
+          - id: inventory-service
+            uri: lb://room-service
+            predicates:
+              - Path=/inventory/**
+
           - id: guest-service
             uri: lb://guest-service
             predicates:

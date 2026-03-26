@@ -1,0 +1,700 @@
+================================================================================
+         HOTEL MANAGEMENT SYSTEM - COMPLETE PROJECT STUDY GUIDE
+         For Evaluation & Architecture Review Preparation
+================================================================================
+
+PROJECT OVERVIEW
+----------------
+This is a full-stack Hotel Management System built using a Microservices Architecture.
+The backend is built with Spring Boot (Java) and the frontend with React + Vite.
+The system manages hotel operations: user authentication, room management, guest
+management, reservations, payments, inventory, and email notifications.
+
+================================================================================
+ARCHITECTURE PATTERN: MICROSERVICES
+================================================================================
+
+CONCEPT:
+  Microservices is an architectural style where a large application is broken down
+  into small, independent services. Each service:
+    - Has its own responsibility (single purpose)
+    - Runs in its own process
+    - Has its own database (polyglot persistence)
+    - Communicates with other services over HTTP (REST)
+    - Can be deployed independently
+
+WHY USED:
+  Instead of one giant monolithic application, each hotel function (rooms, guests,
+  payments, etc.) is its own service. This means if the payment service crashes,
+  the reservation service still works. Each service can also be scaled independently.
+
+HOW IMPLEMENTED IN THIS PROJECT:
+  The backend has 7 independent Spring Boot microservices:
+    1. service-registry  → Port 8761
+    2. api-gateway       → Port 8080
+    3. user-service      → Port 8081
+    4. room-service      → Port 8082
+    5. guest-service     → Port 8083
+    6. reservation-service → Port 8084
+    7. payment-service   → Port 8085
+    8. notification-service → Port 8086
+
+  Each service has its own application.properties with its own port and database config.
+
+================================================================================
+SERVICE 1: SERVICE REGISTRY (Netflix Eureka)
+================================================================================
+
+CONCEPT:
+  In a microservices system, services need to find each other. Service Discovery
+  solves this. Instead of hardcoding IP addresses, each service registers itself
+  with a central "registry" (like a phone book). When Service A wants to call
+  Service B, it asks the registry for B's address.
+
+  Netflix Eureka is the most popular Service Discovery tool in the Spring ecosystem.
+  - Eureka Server = the registry (phone book)
+  - Eureka Client = every other service that registers itself
+
+WHY USED:
+  Without a registry, if the payment service moves to a different port or server,
+  every other service that calls it would break. With Eureka, services discover
+  each other dynamically by name, not by hardcoded address.
+
+HOW IMPLEMENTED:
+  File: ServiceRegistryApplication.java
+    @SpringBootApplication
+    @EnableEurekaServer   ← This single annotation turns it into a Eureka Server
+    public class ServiceRegistryApplication { ... }
+
+  File: application.properties
+    server.port=8761                          ← Standard Eureka port
+    eureka.client.register-with-eureka=false  ← Server doesn't register with itself
+    eureka.client.fetch-registry=false        ← Server doesn't fetch its own registry
+
+  All other services register with Eureka by adding this to their properties:
+    eureka.client.service-url.defaultZone=http://localhost:8761/eureka/
+
+  You can view all registered services at: http://localhost:8761
+
+================================================================================
+SERVICE 2: API GATEWAY
+================================================================================
+
+CONCEPT:
+  An API Gateway is the single entry point for all client requests. Instead of
+  the frontend knowing about 7 different service URLs, it only knows ONE URL
+  (the gateway). The gateway then routes the request to the correct service.
+
+  Think of it like a hotel reception desk — all guests (requests) come to one
+  desk, and the receptionist directs them to the right department.
+
+  Additional responsibilities of an API Gateway:
+    - Routing (directing requests to correct service)
+    - CORS handling (allowing frontend to talk to backend)
+    - Security (can validate JWT tokens centrally)
+    - Load Balancing (distributing traffic)
+
+WHY USED:
+  The React frontend only needs to know one URL: http://localhost:8080
+  The gateway handles routing to all 7 backend services transparently.
+
+HOW IMPLEMENTED:
+  Technology: Spring Cloud Gateway MVC
+
+  File: application.yml — Route Configuration:
+    routes:
+      - id: user-service
+        uri: lb://user-service       ← "lb://" means Load Balanced via Eureka
+        predicates:
+          - Path=/auth/**            ← Any request to /auth/** goes to user-service
+
+      - id: room-service
+        uri: lb://room-service
+        predicates:
+          - Path=/rooms/**
+
+      - id: reservation-service
+        uri: lb://reservation-service
+        predicates:
+          - Path=/reservations/**
+
+      ... (and so on for all services)
+
+  File: SecurityConfig.java — CORS Configuration:
+    Allows requests from http://localhost:5173 (React frontend)
+    Allows methods: GET, POST, PUT, DELETE, OPTIONS
+    Allows all headers, exposes Authorization header
+    Session is STATELESS (JWT-based, no server sessions)
+
+  File: CorsResponseFilter.java:
+    A custom filter that ensures CORS headers are set exactly once on every
+    response, preventing duplicate header issues that can occur when multiple
+    filters add CORS headers.
+
+================================================================================
+SERVICE 3: USER SERVICE (Authentication & Authorization)
+================================================================================
+
+CONCEPT:
+  Authentication = verifying WHO you are (login)
+  Authorization  = verifying WHAT you can do (role-based access)
+
+  JWT (JSON Web Token):
+    A JWT is a compact, self-contained token that carries user information.
+    Structure: header.payload.signature
+    - Header: algorithm used (HS256)
+    - Payload: user data (email, role, expiry)
+    - Signature: cryptographic proof it wasn't tampered with
+
+    After login, the server gives the client a JWT. The client sends this token
+    with every request. The server verifies the token without needing a database
+    lookup — the token itself contains all needed info.
+
+  Role-Based Access Control (RBAC):
+    Different users have different permissions based on their role.
+    In this project: ADMIN, MANAGER, RECEPTIONIST
+
+  BCrypt Password Hashing:
+    Passwords are never stored as plain text. BCrypt is a one-way hashing
+    algorithm that converts a password into a hash. Even if the database is
+    compromised, passwords cannot be recovered.
+
+WHY USED:
+  The hotel system needs secure login and different access levels. An admin
+  should see everything, a receptionist should only manage guests/reservations,
+  and a manager has intermediate access.
+
+HOW IMPLEMENTED:
+  File: User.java (Entity):
+    @Entity
+    @Table(name = "users")
+    Fields: id, name, email, password (hashed), role (ADMIN/MANAGER/RECEPTIONIST)
+    Database: MySQL (hotel_db, users table)
+
+  File: JwtUtil.java:
+    generateToken(email, role) → creates JWT with:
+      - Subject: user's email
+      - Claims: role
+      - Expiry: 86400000ms = 24 hours
+      - Signed with HS256 algorithm using a secret key from application.properties
+
+  File: AuthService.java:
+    register() → checks if email exists → hashes password with BCrypt → saves user → returns JWT
+    login()    → finds user by email → verifies BCrypt hash → returns JWT
+
+  File: AuthController.java:
+    POST /auth/register → calls authService.register()
+    POST /auth/login    → calls authService.login()
+
+  Port: 8081
+  Database: MySQL (hotel_db)
+
+================================================================================
+SERVICE 4: ROOM SERVICE
+================================================================================
+
+CONCEPT:
+  This service manages two domains: Rooms and Inventory.
+  It follows the standard layered architecture pattern:
+    Controller → Service → Repository → Database
+
+  JPA (Java Persistence API):
+    JPA is a specification for mapping Java objects to database tables (ORM).
+    Spring Data JPA provides repositories with built-in CRUD methods so you
+    don't have to write SQL manually.
+
+  Room Availability Management:
+    Rooms have totalRooms and availableRooms counts. When a reservation is made,
+    availableRooms decrements. When cancelled, it increments. Status changes
+    automatically between AVAILABLE and BOOKED.
+
+  Inventory Status Derivation:
+    Inventory items have a minStock threshold. Status is automatically derived:
+      quantity == 0        → "OUT"
+      quantity <= minStock → "LOW"
+      quantity > minStock  → "OK"
+
+WHY USED:
+  Separating room management into its own service means it can be updated,
+  scaled, or redeployed without affecting other services.
+
+HOW IMPLEMENTED:
+  File: Room.java (Entity):
+    Fields: id, roomNumber (unique), roomType, price, totalRooms, availableRooms, status
+    Database: MySQL (hotel_db, rooms table)
+
+  File: InventoryItem.java (Entity):
+    Fields: id, itemName, category, quantity, unit, minStock, status
+    Database: MySQL (hotel_db, inventory table)
+
+  File: RoomService.java — Key methods:
+    createRoom(), updateRoom(), deleteRoom(), getAllRooms(), getAvailableRooms()
+    decrementAvailability(id) → reduces availableRooms by 1, sets status to BOOKED if 0
+    incrementAvailability(id) → increases availableRooms by 1, sets status to AVAILABLE
+
+  File: InventoryService.java — Key methods:
+    create(), update(), delete(), getAll(), getLowOrOut()
+    deriveStatus() → private method that calculates OK/LOW/OUT automatically
+
+  Controllers:
+    RoomController      → /rooms/**
+    InventoryController → /inventory/**
+
+  Port: 8082
+  Database: MySQL (hotel_db)
+
+================================================================================
+SERVICE 5: GUEST SERVICE
+================================================================================
+
+CONCEPT:
+  A Guest is a hotel customer. This service manages the guest profile — their
+  personal information. It is separate from the User service because:
+    - Users = staff who log into the system (ADMIN, MANAGER, RECEPTIONIST)
+    - Guests = hotel customers who stay at the hotel
+
+  This separation follows the Single Responsibility Principle — each service
+  does one thing well.
+
+WHY USED:
+  Guest data is needed by the Reservation Service when creating bookings.
+  By having it as a separate service, it can be independently managed and
+  the Reservation Service can fetch guest details via Feign Client.
+
+HOW IMPLEMENTED:
+  File: Guest.java (Entity):
+    Fields: id, name, email (unique), phone, address
+    Database: MySQL (hotel_db, guests table)
+
+  File: GuestService.java — Full CRUD:
+    addGuest(), updateGuest(), deleteGuest(), getAllGuests(), getGuestById()
+
+  File: GuestController.java:
+    POST   /guests       → add guest
+    PUT    /guests/{id}  → update guest
+    DELETE /guests/{id}  → delete guest
+    GET    /guests       → get all guests
+    GET    /guests/{id}  → get guest by ID
+
+  Port: 8083
+  Database: MySQL (hotel_db)
+
+================================================================================
+SERVICE 6: RESERVATION SERVICE
+================================================================================
+
+CONCEPT:
+  This service handles hotel room bookings. It is the most architecturally
+  interesting service because it demonstrates two important patterns:
+
+  1. Inter-Service Communication with OpenFeign:
+     Feign is a declarative HTTP client. Instead of writing RestTemplate code,
+     you define an interface with annotations and Spring creates the HTTP client
+     automatically. The service name (e.g., "guest-service") is resolved via
+     Eureka — no hardcoded URLs.
+
+  2. Polyglot Persistence (MongoDB):
+     While other services use MySQL (relational), Reservation Service uses
+     MongoDB (NoSQL document database). This is intentional — reservations
+     are document-like data with flexible structure, and MongoDB's document
+     model fits naturally. This demonstrates that in microservices, each
+     service can choose the best database for its needs.
+
+WHY USED:
+  Reservations need data from both Guest Service and Room Service. Feign makes
+  this inter-service communication clean and simple. MongoDB is used to show
+  polyglot persistence — a key microservices concept.
+
+HOW IMPLEMENTED:
+  File: Reservation.java (Model):
+    @Document(collection = "reservations")  ← MongoDB annotation
+    Fields: id (String, MongoDB ObjectId), guestId, roomId, checkInDate,
+            checkOutDate, reservationStatus, guestName, guestEmail,
+            roomNumber, roomPrice
+    Database: MongoDB (hotel_reservations database)
+
+  File: GuestClient.java (Feign Client):
+    @FeignClient(name = "guest-service")    ← Resolves via Eureka by service name
+    interface GuestClient {
+        @GetMapping("/guests/{id}")
+        Map<String, Object> getGuestById(@PathVariable Long id);
+    }
+
+  File: RoomClient.java (Feign Client):
+    @FeignClient(name = "room-service")
+    interface RoomClient {
+        @GetMapping("/rooms/{id}")          → fetch room details
+        @PutMapping("/rooms/{id}/decrement") → reduce availability on booking
+        @PutMapping("/rooms/{id}/increment") → restore availability on cancel
+    }
+
+  File: ReservationService.java — createReservation():
+    Step 1: Fetch guest details from Guest Service via Feign
+    Step 2: Fetch room details from Room Service via Feign
+    Step 3: Call decrementAvailability on Room Service
+    Step 4: Build Reservation object with denormalized data (guestName, roomNumber, etc.)
+    Step 5: Save to MongoDB
+
+    cancelReservation():
+    Step 1: Find reservation by ID
+    Step 2: Set status to CANCELLED
+    Step 3: Call incrementAvailability on Room Service to free up the room
+
+  Port: 8084
+  Database: MongoDB (hotel_reservations)
+
+================================================================================
+SERVICE 7: PAYMENT SERVICE (Razorpay Integration)
+================================================================================
+
+CONCEPT:
+  This service handles payment processing using Razorpay, a real payment gateway.
+
+  Razorpay Payment Flow (2-step process):
+    Step 1 - Create Order:
+      Backend creates a Razorpay order and gets an orderId.
+      Frontend uses this orderId to open the Razorpay payment popup.
+
+    Step 2 - Verify Payment:
+      After user pays, Razorpay sends back: razorpayOrderId, razorpayPaymentId,
+      and a razorpaySignature.
+      Backend verifies the signature using HMAC-SHA256 to confirm the payment
+      is genuine (not tampered with). If valid, payment is marked SUCCESS and
+      a Bill is generated.
+
+  HMAC-SHA256 Signature Verification:
+    The signature is: HMAC_SHA256(orderId + "|" + paymentId, secretKey)
+    This cryptographic verification ensures the payment response came from
+    Razorpay and was not forged by a malicious user.
+
+  Bill Generation:
+    After successful payment verification, a detailed bill is automatically
+    created with guest info, room details, nights stayed, price per night,
+    and total amount.
+
+WHY USED:
+  Real-world hotel systems need actual payment processing. Razorpay is a popular
+  Indian payment gateway. The 2-step verify pattern is the industry standard for
+  secure payment confirmation.
+
+HOW IMPLEMENTED:
+  File: Payment.java (Entity):
+    Fields: id, reservationId, amount, paymentStatus (PENDING/SUCCESS),
+            paymentDate, razorpayOrderId, razorpayPaymentId
+    Database: MySQL (hotel_db, payments table)
+
+  File: Bill.java (Entity):
+    Fields: id, paymentId, reservationId, guestName, guestEmail, roomNumber,
+            checkInDate, checkOutDate, nights, pricePerNight, totalAmount,
+            razorpayPaymentId, billedAt
+    Database: MySQL (hotel_db, bills table)
+
+  File: PaymentService.java:
+    createPayment(req):
+      → Creates RazorpayClient with key/secret
+      → Creates order with amount (in paise = amount × 100), currency INR
+      → Saves Payment with status PENDING
+      → Returns orderId + razorpayKeyId to frontend
+
+    verifyAndGenerateBill(req):
+      → Generates HMAC-SHA256 signature locally
+      → Compares with signature from Razorpay
+      → If match: marks payment SUCCESS, generates Bill
+      → If mismatch: throws "Payment verification failed"
+
+  application.properties:
+    razorpay.key.id     = rzp_test_...   (test mode key)
+    razorpay.key.secret = ...
+
+  Port: 8085
+  Database: MySQL (hotel_db)
+
+================================================================================
+SERVICE 8: NOTIFICATION SERVICE (Email via JavaMail + Gmail SMTP)
+================================================================================
+
+CONCEPT:
+  This service sends email notifications to guests. It uses JavaMail with
+  Gmail's SMTP server.
+
+  SMTP (Simple Mail Transfer Protocol):
+    The standard protocol for sending emails. Gmail provides an SMTP server
+    at smtp.gmail.com on port 587 with STARTTLS encryption.
+
+  Spring Mail (JavaMailSender):
+    Spring Boot's abstraction over JavaMail. You configure SMTP settings in
+    application.properties and inject JavaMailSender anywhere you need to
+    send emails.
+
+  App Password (Gmail):
+    Since Google blocks direct password login for apps, you generate an
+    "App Password" in Google Account settings. This 16-character password
+    is used instead of your real Gmail password.
+
+WHY USED:
+  Guests need confirmation emails after reservations and payments. Having a
+  dedicated notification service means email logic is centralized and can be
+  reused by any other service.
+
+HOW IMPLEMENTED:
+  File: NotificationService.java:
+    sendEmail(req)                              → generic email sender
+    sendReservationConfirmation(email, name, id) → sends booking confirmation
+    sendPaymentConfirmation(email, name, amount) → sends payment receipt
+
+    Uses SimpleMailMessage for plain text emails.
+    JavaMailSender.send() triggers the actual SMTP call.
+
+  File: application.properties:
+    spring.mail.host=smtp.gmail.com
+    spring.mail.port=587
+    spring.mail.username=shravanirm36@gmail.com
+    spring.mail.password=<app-password>
+    spring.mail.properties.mail.smtp.auth=true
+    spring.mail.properties.mail.smtp.starttls.enable=true
+
+  File: NotificationController.java:
+    POST /notifications/send                    → send custom email
+    POST /notifications/reservation-confirmation → send reservation email
+    POST /notifications/payment-confirmation    → send payment email
+
+  Port: 8086
+
+================================================================================
+FRONTEND: REACT + VITE
+================================================================================
+
+CONCEPT:
+  React is a JavaScript library for building user interfaces using components.
+  Vite is a modern build tool that provides extremely fast development server
+  and optimized production builds.
+
+  Key Frontend Concepts Used:
+
+  1. React Context API:
+     A way to share state (like logged-in user info) across all components
+     without passing props through every level. AuthContext stores the user's
+     token, role, name, and email globally.
+
+  2. React Router DOM:
+     Client-side routing — navigating between pages without full page reloads.
+     Routes are defined in App.jsx mapping URL paths to page components.
+
+  3. Protected Routes:
+     A pattern where certain routes are only accessible to authenticated users
+     with specific roles. If not authenticated or wrong role → redirect to login.
+
+  4. Axios Interceptors:
+     Middleware that runs before every HTTP request or after every response.
+     Request interceptor: automatically attaches JWT token to every API call.
+     Response interceptor: if 401 (Unauthorized) received, clears storage and
+     redirects to login.
+
+  5. Role-Based UI:
+     Different dashboards and pages are shown based on the user's role.
+     ADMIN sees everything. MANAGER sees rooms/reservations/inventory.
+     RECEPTIONIST sees guests/reservations/payments.
+
+WHY USED:
+  React's component model makes it easy to build a complex multi-role dashboard.
+  Vite provides fast hot-reload during development. Axios simplifies HTTP calls
+  to the backend API Gateway.
+
+HOW IMPLEMENTED:
+  File: AuthContext.jsx:
+    Stores user state (token, role, name, email) in React state + localStorage.
+    login()  → saves to localStorage + updates state
+    logout() → clears localStorage + sets user to null
+    useAuth() hook → any component can access user info
+
+  File: ProtectedRoute.jsx:
+    Wraps route components. Checks if user is logged in and has the required role.
+    <ProtectedRoute roles={['ADMIN']}> → only ADMIN can access
+
+  File: axios.js:
+    Creates axios instance with baseURL: http://localhost:8080 (API Gateway)
+    Request interceptor: adds Authorization: Bearer <token> header
+    Response interceptor: handles 401 by logging out
+
+  File: App.jsx:
+    Defines all routes with role-based protection:
+      /admin/**       → ADMIN only
+      /manager/**     → MANAGER only
+      /receptionist/** → RECEPTIONIST only
+
+  API Files (src/api/):
+    authApi.js        → login, register calls
+    roomApi.js        → room CRUD calls
+    guestApi.js       → guest CRUD calls
+    reservationApi.js → reservation calls
+    paymentApi.js     → payment + bill calls
+    notificationApi.js → email notification calls
+    inventoryApi.js   → inventory CRUD calls
+
+  Pages by Role:
+    Admin:       AdminDashboard, RoomsPage, AdminGuests, AdminReservations, AdminPayments
+    Manager:     ManagerDashboard, ManagerReservations, RoomsPage, InventoryPage
+    Receptionist: ReceptionistDashboard, GuestsPage, ReservationsPage, PaymentsPage
+    Shared:      InventoryPage (accessible by Admin and Manager)
+
+================================================================================
+DATABASE STRATEGY: POLYGLOT PERSISTENCE
+================================================================================
+
+CONCEPT:
+  In microservices, each service can use the database technology best suited
+  for its data. This is called Polyglot Persistence.
+
+  MySQL (Relational/SQL):
+    Best for structured data with relationships, ACID transactions.
+    Used for: users, rooms, inventory, guests, payments, bills.
+
+  MongoDB (NoSQL/Document):
+    Best for flexible, document-like data. Schema-less, easy to store nested objects.
+    Used for: reservations (stores denormalized guest+room data in one document).
+
+HOW IMPLEMENTED:
+  MySQL services (Spring Data JPA + Hibernate):
+    - user-service    → users table
+    - room-service    → rooms + inventory tables
+    - guest-service   → guests table
+    - payment-service → payments + bills tables
+    All use: spring.jpa.hibernate.ddl-auto=update (auto-creates/updates tables)
+
+  MongoDB service (Spring Data MongoDB):
+    - reservation-service → hotel_reservations database, reservations collection
+    Uses: @Document annotation instead of @Entity
+    Uses: String id (MongoDB ObjectId) instead of Long id
+
+================================================================================
+SECURITY ARCHITECTURE
+================================================================================
+
+CONCEPT:
+  Security is applied at multiple layers:
+
+  1. Password Security: BCrypt hashing in User Service
+  2. Token Security: JWT with HS256 signing
+  3. Transport Security: CORS configured at API Gateway
+  4. Payment Security: HMAC-SHA256 signature verification
+  5. Route Security: ProtectedRoute in frontend + SecurityConfig in each service
+
+HOW IMPLEMENTED:
+  Each microservice has its own SecurityConfig.java that:
+    - Disables CSRF (not needed for stateless REST APIs)
+    - Sets session to STATELESS (JWT-based, no server sessions)
+    - Permits all requests (JWT validation is done at service level or gateway)
+
+  API Gateway SecurityConfig:
+    - Configures CORS for http://localhost:5173
+    - Allows all HTTP methods
+    - Stateless session management
+
+  JWT Flow:
+    1. User logs in → User Service generates JWT with email + role
+    2. Frontend stores JWT in localStorage
+    3. Every API call → axios interceptor adds JWT to Authorization header
+    4. API Gateway forwards request with JWT to target service
+    5. If 401 returned → frontend auto-redirects to login
+
+================================================================================
+COMPLETE REQUEST FLOW EXAMPLE: Making a Reservation
+================================================================================
+
+1. Receptionist clicks "Create Reservation" in React frontend
+2. React calls POST http://localhost:8080/reservations (API Gateway)
+3. API Gateway routes /reservations/** → reservation-service (lb://reservation-service)
+4. Reservation Service receives request
+5. Feign Client calls GET http://guest-service/guests/{guestId} → fetches guest from Guest Service
+6. Feign Client calls GET http://room-service/rooms/{roomId} → fetches room from Room Service
+7. Feign Client calls PUT http://room-service/rooms/{roomId}/decrement → reduces room availability
+8. Reservation saved to MongoDB with status CONFIRMED
+9. Response returned to frontend through Gateway
+10. Frontend optionally calls POST /notifications/reservation-confirmation → email sent to guest
+
+================================================================================
+COMPLETE REQUEST FLOW EXAMPLE: Processing a Payment
+================================================================================
+
+1. Receptionist clicks "Pay" for a reservation
+2. React calls POST /payments/create with reservationId + amount
+3. Payment Service creates Razorpay order → gets orderId
+4. Payment saved to MySQL with status PENDING
+5. Frontend receives orderId + razorpayKeyId
+6. Frontend opens Razorpay payment popup (Razorpay JS SDK)
+7. Guest completes payment on Razorpay popup
+8. Razorpay returns: razorpayOrderId, razorpayPaymentId, razorpaySignature
+9. React calls POST /payments/verify with all Razorpay data + guest/room details
+10. Payment Service verifies HMAC-SHA256 signature
+11. If valid: Payment status → SUCCESS, Bill generated in MySQL
+12. Frontend displays bill to receptionist
+13. Optionally: POST /notifications/payment-confirmation → email sent to guest
+
+================================================================================
+PORT SUMMARY
+================================================================================
+
+  Service Registry (Eureka)  → http://localhost:8761
+  API Gateway                → http://localhost:8080  (single entry point)
+  User Service               → http://localhost:8081
+  Room Service               → http://localhost:8082
+  Guest Service              → http://localhost:8083
+  Reservation Service        → http://localhost:8084
+  Payment Service            → http://localhost:8085
+  Notification Service       → http://localhost:8086
+  React Frontend             → http://localhost:5173
+
+================================================================================
+TECHNOLOGY STACK SUMMARY
+================================================================================
+
+  Backend Framework:   Spring Boot 3.x (Java)
+  Microservices:       Spring Cloud (Gateway, Eureka, OpenFeign)
+  Security:            Spring Security + JWT (jjwt library)
+  ORM:                 Spring Data JPA + Hibernate
+  Relational DB:       MySQL 8
+  NoSQL DB:            MongoDB
+  Payment Gateway:     Razorpay
+  Email:               Spring Mail + Gmail SMTP
+  Frontend:            React 19 + Vite 8
+  HTTP Client:         Axios
+  Routing:             React Router DOM v7
+  Build Tool (BE):     Maven
+  Build Tool (FE):     Vite (npm)
+
+================================================================================
+KEY DESIGN PATTERNS USED
+================================================================================
+
+  1. Microservices Pattern         → Independent deployable services
+  2. API Gateway Pattern           → Single entry point for all clients
+  3. Service Registry Pattern      → Dynamic service discovery via Eureka
+  4. Repository Pattern            → Data access abstraction (Spring Data)
+  5. DTO Pattern                   → Data Transfer Objects for API contracts
+  6. Layered Architecture          → Controller → Service → Repository
+  7. Polyglot Persistence          → MySQL + MongoDB in same system
+  8. Stateless Authentication      → JWT tokens, no server sessions
+  9. RBAC Pattern                  → Role-Based Access Control
+  10. Interceptor Pattern          → Axios interceptors for auth headers
+  11. Context Pattern              → React Context for global auth state
+  12. Protected Route Pattern      → Frontend route guards by role
+  13. Feign Client Pattern         → Declarative inter-service HTTP calls
+  14. Denormalization Pattern      → Reservation stores guestName/roomNumber
+                                     directly (avoids joins across services)
+
+================================================================================
+STARTUP ORDER (Important for Evaluation)
+================================================================================
+
+  Start services in this order:
+  1. MySQL (must be running)
+  2. MongoDB (must be running)
+  3. service-registry (Eureka must start first)
+  4. api-gateway
+  5. user-service, room-service, guest-service (any order)
+  6. reservation-service, payment-service, notification-service (any order)
+  7. Frontend (npm run dev)
+
+================================================================================
+END OF STUDY GUIDE
+================================================================================
